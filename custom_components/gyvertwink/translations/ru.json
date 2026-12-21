@@ -2,20 +2,85 @@
   "config": {
     "step": {
       "user": {
+        "title": "GyverTwink",
+        "description": "IP-адрес гирлянды и имя, под которым она появится в Home Assistant.",
         "data": {
-          "host": "Хост",
-          "effects": "Эффекты"
+          "host": "IP-адрес",
+          "name": "Имя устройства",
+          "effects": "Эффекты в Home Assistant"
+        }
+      },
+      "reconfigure": {
+        "title": "Настройки GyverTwink",
+        "description": "Изменение IP-адреса или имени гирлянды.",
+        "data": {
+          "host": "IP-адрес",
+          "name": "Имя устройства"
         }
       }
+    },
+    "error": {
+      "already_configured": "Этот IP-адрес уже настроен."
+    },
+    "abort": {
+      "already_configured": "Эта гирлянда уже настроена.",
+      "reconfigure_successful": "Настройки сохранены."
     }
   },
   "options": {
     "step": {
-      "user": {
+      "init": {
+        "title": "Параметры GyverTwink",
         "data": {
-          "host": "Хост",
-          "effects": "Эффекты"
+          "name": "Имя устройства",
+          "effects": "Эффекты в Home Assistant"
         }
+      }
+    }
+  },
+  "entity": {
+    "select": {
+      "effect": {
+        "name": "Эффект"
+      }
+    },
+    "number": {
+      "speed": {
+        "name": "Скорость"
+      },
+      "scale": {
+        "name": "Масштаб"
+      },
+      "change_period": {
+        "name": "Период смены, мин"
+      },
+      "led_amount": {
+        "name": "Количество светодиодов"
+      },
+      "timer_value": {
+        "name": "Выключить через, мин"
+      }
+    },
+    "switch": {
+      "direction": {
+        "name": "Направление"
+      },
+      "auto_change": {
+        "name": "Автосмена"
+      },
+      "random_change": {
+        "name": "Случайная смена"
+      },
+      "off_timer": {
+        "name": "Таймер выключения"
+      },
+      "favorite": {
+        "name": "В избранном"
+      }
+    },
+    "button": {
+      "next_effect": {
+        "name": "Следующий эффект"
       }
     }
   }

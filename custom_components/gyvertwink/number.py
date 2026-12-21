@@ -1,285 +1,178 @@
-import logging
+"""Числовые параметры: скорость, масштаб, период смены, LED, таймер."""
+from __future__ import annotations
 
 from homeassistant.components.number import NumberEntity, NumberMode
 from homeassistant.config_entries import ConfigEntry
+from homeassistant.const import EntityCategory
 from homeassistant.core import HomeAssistant
-from homeassistant.helpers.device_registry import DeviceInfo
-from homeassistant.helpers.update_coordinator import CoordinatorEntity
+from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
-from . import DOMAIN
+from .const import (
+    CHANGE_PERIOD_MAX,
+    CHANGE_PERIOD_MIN,
+    LEDS_MAX,
+    LEDS_MIN,
+    SCALE_MAX,
+    SCALE_MIN,
+    SPEED_CENTER,
+    SPEED_MAX,
+    SPEED_MIN,
+    TIMER_MAX,
+    TIMER_MIN,
+)
 from .coordinator import GyverTwinkCoordinator
-
-_LOGGER = logging.getLogger(__name__)
+from .entity import GyverTwinkEntity
 
 
 async def async_setup_entry(
-    hass: HomeAssistant, entry: ConfigEntry, async_add_entities
-):
-    """Настройка number entities для управления параметрами эффектов."""
-    
-    # Получаем coordinator из hass.data
-    coordinator: GyverTwinkCoordinator = hass.data[DOMAIN][entry.entry_id]
-    
-    # Создаем все number entities с coordinator
-    entities = [
-        GyverTwinkSpeed(coordinator, entry.entry_id),
-        GyverTwinkScale(coordinator, entry.entry_id),
-        GyverTwinkChangePeriod(coordinator, entry.entry_id),
-        GyverTwinkLEDAmount(coordinator, entry.entry_id),
-        GyverTwinkTimerValue(coordinator, entry.entry_id),
-    ]
-    
-    async_add_entities(entities, True)
+    hass: HomeAssistant,
+    entry: ConfigEntry,
+    async_add_entities: AddEntitiesCallback,
+) -> None:
+    """Настройка платформы number."""
+    coordinator: GyverTwinkCoordinator = entry.runtime_data
+    async_add_entities(
+        [
+            GyverTwinkSpeedNumber(coordinator, entry),
+            GyverTwinkScaleNumber(coordinator, entry),
+            GyverTwinkChangePeriodNumber(coordinator, entry),
+            GyverTwinkLedAmountNumber(coordinator, entry),
+            GyverTwinkTimerValueNumber(coordinator, entry),
+        ]
+    )
 
 
-class GyverTwinkSpeed(CoordinatorEntity, NumberEntity):
-    """Number entity для управления скоростью эффекта (1-127)."""
-    
-    def __init__(self, coordinator: GyverTwinkCoordinator, unique_id: str):
-        """Инициализация Speed entity."""
-        super().__init__(coordinator)
-        
-        self._attr_name = "Gyver Twink Speed"
-        self._attr_unique_id = f"{unique_id}_speed"
-        self._attr_native_min_value = 1
-        self._attr_native_max_value = 127
-        self._attr_native_step = 1
-        self._attr_mode = NumberMode.SLIDER
-        self._attr_icon = "mdi:speedometer"
-        
-        # Начальное значение
-        self._attr_native_value = 64
-        self._direction = False  # False = прямое, True = обратное
-        
-        self._attr_device_info = DeviceInfo(
-            identifiers={(DOMAIN, unique_id)},
-        )
+class GyverTwinkSpeedNumber(GyverTwinkEntity, NumberEntity):
+    """Скорость эффекта 1..127 (направление — отдельный переключатель)."""
 
-    def debug(self, message):
-        """Логирование отладочной информации."""
-        _LOGGER.debug(f"{self.coordinator.host} | Speed | {message}")
+    _key = "speed"
+    _attr_translation_key = "speed"
+    _attr_icon = "mdi:speedometer"
+    _attr_native_min_value = SPEED_MIN
+    _attr_native_max_value = SPEED_MAX
+    _attr_native_step = 1
+    _attr_mode = NumberMode.SLIDER
 
-    def _calculate_speed_value(self, speed: int, direction: bool) -> int:
-        """Вычисляет итоговое значение скорости с учетом направления.
-        
-        Протокол GyverTwink: 128 - центр, <128 - вперед, >128 - назад.
-        """
-        if direction:
-            return 128 + speed
-        else:
-            return 128 - speed
+    def __init__(self, coordinator: GyverTwinkCoordinator, entry: ConfigEntry) -> None:
+        """Инициализация."""
+        super().__init__(coordinator, entry, self._key)
+
+    @property
+    def native_value(self) -> float | None:
+        """Текущая скорость или None, если она неизвестна."""
+        data = self.coordinator.data
+        return data.speed if data is not None else None
 
     async def async_set_native_value(self, value: float) -> None:
-        """Устанавливает скорость эффекта."""
-        try:
-            speed = int(value)
-            final_speed = self._calculate_speed_value(speed, self._direction)
-            
-            await self.coordinator.async_set_speed(final_speed)
-            
-            self._attr_native_value = speed
-            
-            direction_str = "REVERSE" if self._direction else "FORWARD"
-            self.debug(f"Speed: {speed}, Direction: {direction_str}, Final: {final_speed}")
-            self.async_write_ha_state()
-            
-        except Exception as e:
-            self.debug(f"Error setting speed: {e}")
-            raise
-
-    def set_direction(self, direction: bool) -> None:
-        """Устанавливает направление (вызывается из Direction switch)."""
-        self._direction = direction
+        """Задать скорость, сохранив направление."""
+        speed = max(SPEED_MIN, min(SPEED_MAX, int(round(value))))
+        data = self.coordinator.data
+        reverse = bool(data is not None and data.direction_reverse)
+        wire = SPEED_CENTER + speed if reverse else SPEED_CENTER - speed
+        await self.coordinator.async_set_speed_wire(wire)
 
 
-class GyverTwinkScale(CoordinatorEntity, NumberEntity):
-    """Number entity для управления масштабом (пятном) эффекта."""
-    
-    def __init__(self, coordinator: GyverTwinkCoordinator, unique_id: str):
-        """Инициализация Scale entity."""
-        super().__init__(coordinator)
-        
-        self._attr_name = "Gyver Twink Scale"
-        self._attr_unique_id = f"{unique_id}_scale"
-        self._attr_native_min_value = 1
-        self._attr_native_max_value = 255
-        self._attr_native_step = 1
-        self._attr_mode = NumberMode.SLIDER
-        self._attr_icon = "mdi:resize"
-        
-        self._attr_native_value = 128
-        
-        self._attr_device_info = DeviceInfo(
-            identifiers={(DOMAIN, unique_id)},
-        )
+class GyverTwinkScaleNumber(GyverTwinkEntity, NumberEntity):
+    """Масштаб (размер пятна) текущего эффекта 1..255."""
 
-    def debug(self, message):
-        """Логирование отладочной информации."""
-        _LOGGER.debug(f"{self.coordinator.host} | Scale | {message}")
+    _key = "scale"
+    _attr_translation_key = "scale"
+    _attr_icon = "mdi:resize"
+    _attr_native_min_value = SCALE_MIN
+    _attr_native_max_value = SCALE_MAX
+    _attr_native_step = 1
+    _attr_mode = NumberMode.SLIDER
+
+    def __init__(self, coordinator: GyverTwinkCoordinator, entry: ConfigEntry) -> None:
+        """Инициализация."""
+        super().__init__(coordinator, entry, self._key)
+
+    @property
+    def native_value(self) -> float | None:
+        """Масштаб текущего эффекта."""
+        data = self.coordinator.data
+        return data.effect_scale if data is not None else None
 
     async def async_set_native_value(self, value: float) -> None:
-        """Устанавливает масштаб эффекта."""
-        try:
-            scale = int(value)
-            await self.coordinator.async_set_scale(scale)
-            
-            self._attr_native_value = scale
-            
-            self.debug(f"Scale set to: {scale}")
-            self.async_write_ha_state()
-            
-        except Exception as e:
-            self.debug(f"Error setting scale: {e}")
-            raise
+        """Задать масштаб."""
+        await self.coordinator.async_set_scale(int(round(value)))
 
 
-class GyverTwinkChangePeriod(CoordinatorEntity, NumberEntity):
-    """Number entity для управления периодом смены эффектов (1-10 минут)."""
-    
-    def __init__(self, coordinator: GyverTwinkCoordinator, unique_id: str):
-        """Инициализация ChangePeriod entity."""
-        super().__init__(coordinator)
-        
-        self._attr_name = "Gyver Twink Change Period"
-        self._attr_unique_id = f"{unique_id}_change_period"
-        self._attr_native_min_value = 1
-        self._attr_native_max_value = 10
-        self._attr_native_step = 1
-        self._attr_mode = NumberMode.SLIDER
-        self._attr_icon = "mdi:timer-outline"
-        self._attr_native_unit_of_measurement = "min"
-        
-        self._attr_native_value = 5
-        
-        self._attr_device_info = DeviceInfo(
-            identifiers={(DOMAIN, unique_id)},
-        )
+class GyverTwinkChangePeriodNumber(GyverTwinkEntity, NumberEntity):
+    """Период автоматической смены эффектов, минут."""
 
-    def debug(self, message):
-        """Логирование отладочной информации."""
-        _LOGGER.debug(f"{self.coordinator.host} | ChangePeriod | {message}")
+    _key = "change_period"
+    _attr_translation_key = "change_period"
+    _attr_icon = "mdi:timer-outline"
+    _attr_native_min_value = CHANGE_PERIOD_MIN
+    _attr_native_max_value = CHANGE_PERIOD_MAX
+    _attr_native_step = 1
+    _attr_mode = NumberMode.SLIDER
+    _attr_entity_category = EntityCategory.CONFIG
 
-    def _handle_coordinator_update(self) -> None:
-        """Обработка обновления данных от coordinator."""
-        if self.coordinator.data:
-            # Получаем актуальное значение от устройства
-            period = self.coordinator.data.get("change_period")
-            if period is not None:
-                self._attr_native_value = period
-        self.async_write_ha_state()
+    def __init__(self, coordinator: GyverTwinkCoordinator, entry: ConfigEntry) -> None:
+        """Инициализация."""
+        super().__init__(coordinator, entry, self._key)
+
+    @property
+    def native_value(self) -> float | None:
+        """Период смены с устройства."""
+        data = self.coordinator.data
+        return data.change_period if data is not None else None
 
     async def async_set_native_value(self, value: float) -> None:
-        """Устанавливает период смены эффектов."""
-        try:
-            period = int(value)
-            await self.coordinator.async_set_change_period(period)
-            
-            self._attr_native_value = period
-            
-            self.debug(f"Change period set to: {period} min")
-            self.async_write_ha_state()
-            
-        except Exception as e:
-            self.debug(f"Error setting change period: {e}")
-            raise
+        """Задать период смены."""
+        await self.coordinator.async_set_change_period(int(round(value)))
 
 
-class GyverTwinkLEDAmount(CoordinatorEntity, NumberEntity):
-    """Number entity для настройки количества светодиодов."""
-    
-    def __init__(self, coordinator: GyverTwinkCoordinator, unique_id: str):
-        """Инициализация LEDAmount entity."""
-        super().__init__(coordinator)
-        
-        self._attr_name = "Gyver Twink LED Amount"
-        self._attr_unique_id = f"{unique_id}_led_amount"
-        self._attr_native_min_value = 1
-        self._attr_native_max_value = 1000
-        self._attr_native_step = 1
-        self._attr_mode = NumberMode.BOX
-        self._attr_icon = "mdi:led-strip-variant"
-        
-        self._attr_native_value = 100
-        
-        self._attr_device_info = DeviceInfo(
-            identifiers={(DOMAIN, unique_id)},
-        )
+class GyverTwinkLedAmountNumber(GyverTwinkEntity, NumberEntity):
+    """Количество светодиодов в гирлянде (настройка устройства)."""
 
-    def debug(self, message):
-        """Логирование отладочной информации."""
-        _LOGGER.debug(f"{self.coordinator.host} | LEDAmount | {message}")
+    _key = "led_amount"
+    _attr_translation_key = "led_amount"
+    _attr_icon = "mdi:led-strip-variant"
+    _attr_native_min_value = LEDS_MIN
+    _attr_native_max_value = LEDS_MAX
+    _attr_native_step = 1
+    _attr_mode = NumberMode.BOX
+    _attr_entity_category = EntityCategory.CONFIG
 
-    def _handle_coordinator_update(self) -> None:
-        """Обработка обновления данных от coordinator."""
-        if self.coordinator.data:
-            # Получаем актуальное количество LED от устройства
-            leds = self.coordinator.data.get("leds")
-            if leds is not None:
-                self._attr_native_value = leds
-        self.async_write_ha_state()
+    def __init__(self, coordinator: GyverTwinkCoordinator, entry: ConfigEntry) -> None:
+        """Инициализация."""
+        super().__init__(coordinator, entry, self._key)
+
+    @property
+    def native_value(self) -> float | None:
+        """Количество LED с устройства."""
+        data = self.coordinator.data
+        return data.leds if data is not None else None
 
     async def async_set_native_value(self, value: float) -> None:
-        """Устанавливает количество светодиодов."""
-        try:
-            led_count = int(value)
-            await self.coordinator.async_set_leds(led_count)
-            
-            self._attr_native_value = led_count
-            
-            self.debug(f"LED amount set to: {led_count}")
-            self.async_write_ha_state()
-            
-        except Exception as e:
-            self.debug(f"Error setting LED amount: {e}")
-            raise
+        """Задать количество LED."""
+        await self.coordinator.async_set_leds(int(round(value)))
 
 
-class GyverTwinkTimerValue(CoordinatorEntity, NumberEntity):
-    """Number entity для настройки времени таймера выключения (1-240 минут)."""
-    
-    def __init__(self, coordinator: GyverTwinkCoordinator, unique_id: str):
-        """Инициализация TimerValue entity."""
-        super().__init__(coordinator)
-        
-        self._attr_name = "Gyver Twink Turn Off In"
-        self._attr_unique_id = f"{unique_id}_timer_value"
-        self._attr_native_min_value = 1
-        self._attr_native_max_value = 240
-        self._attr_native_step = 1
-        self._attr_mode = NumberMode.SLIDER
-        self._attr_icon = "mdi:timer-off-outline"
-        self._attr_native_unit_of_measurement = "min"
-        
-        self._attr_native_value = 60
-        
-        self._attr_device_info = DeviceInfo(
-            identifiers={(DOMAIN, unique_id)},
-        )
+class GyverTwinkTimerValueNumber(GyverTwinkEntity, NumberEntity):
+    """Через сколько минут выключить гирлянду (при включённом таймере)."""
 
-    def debug(self, message):
-        """Логирование отладочной информации."""
-        _LOGGER.debug(f"{self.coordinator.host} | TimerValue | {message}")
+    _key = "timer_value"
+    _attr_translation_key = "timer_value"
+    _attr_icon = "mdi:timer-off-outline"
+    _attr_native_min_value = TIMER_MIN
+    _attr_native_max_value = TIMER_MAX
+    _attr_native_step = 1
+    _attr_mode = NumberMode.SLIDER
 
-    def _handle_coordinator_update(self) -> None:
-        """Обработка обновления данных от coordinator."""
-        if self.coordinator.data:
-            # Получаем актуальное значение таймера от устройства
-            timer_value = self.coordinator.data.get("timer_value")
-            if timer_value is not None:
-                self._attr_native_value = timer_value
-        self.async_write_ha_state()
+    def __init__(self, coordinator: GyverTwinkCoordinator, entry: ConfigEntry) -> None:
+        """Инициализация."""
+        super().__init__(coordinator, entry, self._key)
+
+    @property
+    def native_value(self) -> float | None:
+        """Время таймера с устройства."""
+        data = self.coordinator.data
+        return data.timer_value if data is not None else None
 
     async def async_set_native_value(self, value: float) -> None:
-        """Устанавливает время таймера выключения."""
-        try:
-            timer_minutes = int(value)
-            await self.coordinator.async_set_timer_value(timer_minutes)
-            
-            self._attr_native_value = timer_minutes
-            
-            self.debug(f"Timer value set to: {timer_minutes} min")
-            self.async_write_ha_state()
-            
-        except Exception as e:
-            self.debug(f"Error setting timer value: {e}")
-            raise
+        """Задать время таймера."""
+        await self.coordinator.async_set_timer_value(int(round(value)))

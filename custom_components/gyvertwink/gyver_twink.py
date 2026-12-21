@@ -1,455 +1,207 @@
+"""Клиент UDP-протокола гирлянды GyverTwink.
+
+Протокол: https://github.com/AlexGyver/GyverTwink/blob/main/docs/UDP_protocol.txt
+Запрос: ``b"GT"`` + команда. Ответ начинается с ``b"GT"`` и повторяет номер команды.
+
+Модуль намеренно не зависит от Home Assistant: чистый stdlib.
+"""
+from __future__ import annotations
+
 import socket
+import threading
 import time
-from typing import Optional
+
+DEFAULT_PORT = 8888
+DEFAULT_TIMEOUT = 2.0
+
+# Устройство игнорирует запросы, приходящие слишком часто: выдерживаем паузу.
+MIN_REQUEST_GAP = 0.5
+
+# Ограничения протокола.
+MAX_LEDS = 25599  # два байта: count // 100, count % 100
+
+
+class GyverTwinkError(Exception):
+    """Ошибка обмена с гирляндой."""
+
+
+class GyverTwinkTimeout(GyverTwinkError):
+    """Устройство не ответило на запрос."""
 
 
 class GyverTwink:
-    """
-    Класс для управления гирляндой GyverTwink через WiFi.
+    """Управление гирляндой GyverTwink по UDP."""
 
-    Доступные методы:
-        - `discover(net_ip: str, timeout: int = 2) -> List["GyverTwink"]`:
-          Поиск гирлянд в указанной сети и возвращает список найденных гирлянд.
-
-        - `set_leds(count: int) -> None`:
-          Устанавливает количество светодиодов гирлянды.
-
-        - `get_settings() -> Dict[str, Any]`:
-          Получает настройки гирлянды и возвращает словарь с настройками.
-            - leds: Количество светодиодов.
-            - power: Состояние питания.
-            - brightness: Яркость (от 0 до 255).
-            - auto_change: Флаг автоматической смены режимов.
-            - random_change: Флаг случайной смены режимов.
-            - change_period: Период смены режимов (от 1 до 10).
-            - timer_active: Флаг активности таймера выключения.
-            - timer_value: Время до выключения (от 1 до 240 минут).
-
-        - `set_power(_on: bool) -> None`:
-          Устанавливает состояние питания гирлянды.
-
-        - `on() -> None`:
-          Включает гирлянду.
-
-        - `off() -> None`:
-          Выключает гирлянду.
-
-        - `set_brightness(value: int) -> None`:
-          Устанавливает яркость гирлянды.
-
-        - `set_auto_change(_on: bool) -> None`:
-          Устанавливает флаг автоматической смены режимов.
-
-        - `set_random_change(_on: bool) -> None`:
-          Устанавливает флаг случайной смены режимов.
-
-        - `set_change_period(value: int) -> None`:
-          Устанавливает период смены режимов.
-
-        - `next_effect() -> None`:
-          Переключается на следующий эффект.
-
-        - `set_timer(_on: bool) -> None`:
-          Устанавливает состояние таймера выключения.
-
-        - `set_timer_value(value: int) -> None`:
-          Устанавливает время до выключения.
-
-        - `select_effect(number: int) -> Optional[dict]`:
-          Выбирает эффект по его номеру и возвращает информацию о нём.
-            - Параметры:
-                - number: Номер выбранного эффекта.
-            - Возвращает словарь с информацией о выбранном эффекте (favorite, scale, speed).
-
-        - `set_favorite(_on: bool) -> None`:
-          Устанавливает флаг избранного для текущего эффекта.
-
-        - `set_scale(value: int) -> None`:
-          Устанавливает масштаб текущего эффекта.
-
-        - `set_speed(value: int) -> None`:
-          Устанавливает скорость текущего эффекта.
-
-    Атрибуты:
-        - `twink_ip`: IP-адрес гирлянды.
-        - `last_reqest_time`: Время последнего запроса к гирлянде.
-
-    Примеры использования:
-        ```python
-        # Поиск гирлянд в сети
-        twinks = GyverTwink.discover("192.168.0.255")
-        twink = twinks[0]
-
-        # ИЛИ
-
-        # Создание объекта для управления гирляндой по IP-адресу
-        twink = GyverTwink("192.168.0.100")
-
-        # Включение гирлянды
-        twink.on()
-
-        # Установка яркости
-        twink.set_brightness(150)
-
-        # Получение текущих настроек гирлянды
-        settings = twink.get_settings()
-        print(settings)
-
-        # Выключение гирлянды
-        twink.off()
-        ```
-
-    """
-
-    def __init__(self, twink_ip: str) -> None:
-        """
-        Создает объект GyverTwink для управления гирляндой по указанному IP-адресу.
-
-        :param twink_ip: IP-адрес гирлянды.
-        """
-
-        self.twink_ip = twink_ip
-        self.server_address = (twink_ip, 8888)
-        self.settings_ = {}
-        self.last_reqest_time = time.time()
-
-    def sock(
+    def __init__(
         self,
-        send_data: bytes,
+        host: str,
+        port: int = DEFAULT_PORT,
+        timeout: float = DEFAULT_TIMEOUT,
+        min_gap: float = MIN_REQUEST_GAP,
+    ) -> None:
+        """Создать клиент для гирлянды по адресу host."""
+        self.host = host
+        self.port = port
+        self.address = (host, port)
+        self.timeout = timeout
+        self.min_gap = min_gap
+        self._lock = threading.Lock()
+        self._last_request = 0.0
+
+    def _request(
+        self,
+        payload: bytes,
+        *,
         wait_answer: bool = False,
-        timeout: int = 2,
-        __bufsize: int = 30,
-        retry: int = 1,
-    ) -> Optional[bytes]:
-        """
-        Отправляет данные по UDP и получает ответные данные.
+        retries: int = 1,
+        bufsize: int = 32,
+    ) -> bytes | None:
+        """Отправить пакет; при wait_answer вернуть тело ответа без префикса ``GT``."""
+        with self._lock:
+            gap = self.min_gap - (time.monotonic() - self._last_request)
+            if gap > 0:
+                time.sleep(gap)
 
-        :param send_data: Данные для отправки.
-        :param wait_answer: Ожидать ли ответные данные.
-        :param timeout: Таймаут ожидания ответа.
-        :param __bufsize: Размер буфера для получения данных.
-        :param retry: Количество попыток повторной отправки в случае таймаута.
+            sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            try:
+                sock.settimeout(self.timeout)
+                for attempt in range(retries + 1):
+                    try:
+                        sock.sendto(payload, self.address)
+                        self._last_request = time.monotonic()
+                        if not wait_answer:
+                            return None
+                        data, _ = sock.recvfrom(bufsize)
+                    except TimeoutError as err:
+                        if attempt >= retries:
+                            raise GyverTwinkTimeout(
+                                f"{self.host}: no answer to {payload!r}"
+                            ) from err
+                        continue
 
-        :return: Ответные данные (если ожидается) или None.
-        """
-
-        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-
-        try:
-            _ = time.time() - self.last_reqest_time
-            if _ < 0.5:
-                time.sleep(_ + 0.2)
-
-            sock.sendto(send_data, self.server_address)
-
-            if wait_answer:
-                # Получение данных
-                sock.settimeout(timeout)
-                try:
-                    data, server = sock.recvfrom(__bufsize)
-                except TimeoutError:
-                    if retry > 0:
-                        return self.sock(
-                            send_data, wait_answer, timeout, __bufsize, retry - 1
+                    if not data.startswith(b"GT"):
+                        raise GyverTwinkError(
+                            f"{self.host}: unexpected answer {data!r}"
                         )
-                    else:
-                        raise TimeoutError("Timeout")
+                    return data[2:]
+                return None  # pragma: no cover
+            finally:
+                sock.close()
 
-                if not data.startswith(b"GT"):
-                    return None
+    @staticmethod
+    def _frame(*body: int) -> bytes:
+        """Собрать кадр протокола: ``GT`` + тело."""
+        return bytes((ord("G"), ord("T"), *body))
 
-                return data[2:]
+    # --- чтение ---
 
-        finally:
-            self.last_reqest_time = time.time()
-
-            sock.close()
+    def get_settings(self) -> dict:
+        """Прочитать настройки устройства (команда 1)."""
+        answer = self._request(self._frame(1), wait_answer=True)
+        if answer is None or len(answer) < 10:
+            raise GyverTwinkError(f"{self.host}: short settings answer {answer!r}")
+        body = answer[1:10]
+        return {
+            "leds": body[0] * 100 + body[1],
+            "power": bool(body[2]),
+            "brightness": body[3],
+            "auto_change": bool(body[4]),
+            "random_change": bool(body[5]),
+            "change_period": body[6],
+            "timer_active": bool(body[7]),
+            "timer_value": body[8],
+        }
 
     @classmethod
-    def discover(cls, net_ip, timeout=2) -> list["GyverTwink"]:
-        """
-        Поиск гирлянд в сети.
-
-        :param ip: IP-адрес cети для поиска гирлянд.
-        :param timeout: Таймаут ожидания ответа. (по умолчанию 2 секунды)
-
-        :return: Список найденных гирлянд.
-
-        """
-
-        server_address = (net_ip, 8888)
-
-        request_data = bytes([ord("G"), ord("T"), 0])
-
+    def discover(cls, net_ip: str, timeout: float = 2.0) -> list[GyverTwink]:
+        """Найти гирлянды в сети (broadcast, команда 0)."""
         sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-
         try:
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
             sock.settimeout(timeout)
-            sock.sendto(request_data, server_address)
-
-            twinks = []
-
+            sock.sendto(b"GT\x00", (net_ip, DEFAULT_PORT))
+            found: dict[str, GyverTwink] = {}
             while True:
                 try:
-                    # Получение данных
-                    data, server = sock.recvfrom(30)
-
-                    if data.startswith(b"GT"):
-                        ip_octet = data[-1]
-
-                        ip_ = net_ip.split(".")
-                        ip_[3] = str(ip_octet)
-                        twinks.append(cls(".".join(ip_)))
-
-                except socket.timeout:
+                    data, server = sock.recvfrom(32)
+                except TimeoutError:
                     break
-
-            return twinks
-
+                if data.startswith(b"GT") and server[0] not in found:
+                    found[server[0]] = cls(server[0])
+            return list(found.values())
         finally:
             sock.close()
 
+    # --- команды управления (устройство не отвечает) ---
+
     def set_leds(self, count: int) -> None:
-        """
-        Устанавливает количество светодиодов гирлянды.
-
-        :param count: Количество светодиодов.
-
-        """
-        # {2, 0, am1, am2} - отправить кол-во ледов (am1 = колво_led/100, am2 = колво_led%100)
-
-        request_data = bytes([ord("G"), ord("T"), 2, 0, count // 100, count % 100])
-
-        self.sock(request_data)
-
-    def get_settings(self):
-        """
-        Получает настройки гирлянды.
-
-        :return: Словарь с настройками гирлянды.
-            - leds: Количество светодиодов.
-            - power: Состояние питания.
-            - brightness: Яркость (от 0 до 255).
-            - auto_change: Флаг автоматической смены режимов.
-            - random_change: Флаг случайной смены режимов.
-            - change_period: Период смены режимов (от 1 до 10).
-            - timer_active: Флаг активности таймера выключения.
-            - timer_value: Время до выключения (от 1 до 240 минут).
-
-        """
-        # {колво_led/100, колво_led%100, питание, яркость, автосмена, случайная_смена, период, таймер активен, время таймера}
-        request_data = bytes([ord("G"), ord("T"), 1])
-
-        data = self.sock(request_data, wait_answer=True)
-
-        if not data:
-            return None
-        else:
-            data = data[1:]
-
-            settings = {
-                "leds": data[0] * 100 + data[1],
-                "power": True if data[2] else False,
-                "brightness": data[3],
-                "auto_change": True if data[4] else False,
-                "random_change": True if data[5] else False,
-                "change_period": data[6],
-                "timer_active": True if data[7] else False,
-                "timer_value": data[8],
-            }
-
-            self.settings_ = settings
-
-            return settings
-
-    @property
-    def settings(self):
-        return self.settings_ or self.get_settings()
+        """Задать количество светодиодов (команда 2.0)."""
+        count = max(1, min(MAX_LEDS, int(count)))
+        self._request(self._frame(2, 0, count // 100, count % 100))
 
     def set_power(self, _on: bool) -> None:
-        """
-        Устанавливает состояние питания гирлянды.
-
-        :param _on: Флаг включения/выключения питания.
-        """
-        # {2, 1, val} - отправить состояние питания
-        value = 1 if _on else 0
-
-        request_data = bytes([ord("G"), ord("T"), 2, 1, value])
-
-        self.sock(request_data)
-
-    def on(self):  # noqa
-        """Включает гирлянду."""
-        self.set_power(1)
-
-    def off(self):
-        """Выключает гирлянду."""
-        self.set_power(0)
+        """Включить/выключить питание (команда 2.1)."""
+        self._request(self._frame(2, 1, 1 if _on else 0))
 
     def set_brightness(self, value: int) -> None:
-        """
-        Устанавливает яркость гирлянды.
-
-        :param value: Яркость (от 0 до 255).
-        """
-        # {2, 2, val} - отправить яркость
-        value = max(0, min(255, value))
-
-        request_data = bytes([ord("G"), ord("T"), 2, 2, value])
-
-        self.sock(request_data)
+        """Задать яркость 0..255 (команда 2.2)."""
+        value = max(0, min(255, int(value)))
+        self._request(self._frame(2, 2, value))
 
     def set_auto_change(self, _on: bool) -> None:
-        """
-        Устанавливает флаг автоматической смены режимов.
-
-        :param _on: Флаг включения/выключения автоматической смены режимов.
-        """
-        # {2, 3, val} - отправить флаг авто смены режимов
-        value = 1 if _on else 0
-
-        request_data = bytes([ord("G"), ord("T"), 2, 3, value])
-
-        self.sock(request_data)
+        """Включить/выключить автосмену эффектов (команда 2.3)."""
+        self._request(self._frame(2, 3, 1 if _on else 0))
 
     def set_random_change(self, _on: bool) -> None:
-        """
-        Устанавливает флаг случайной смены режимов.
-
-        :param _on: Флаг включения/выключения случайной смены режимов.
-        """
-        # {2, 4, val} - отправить флаг случайной смены режимов
-        value = 1 if _on else 0
-
-        request_data = bytes([ord("G"), ord("T"), 2, 4, value])
-
-        self.sock(request_data)
+        """Включить/выключить случайный порядок смены эффектов (команда 2.4)."""
+        self._request(self._frame(2, 4, 1 if _on else 0))
 
     def set_change_period(self, value: int) -> None:
-        """
-        Устанавливает период смены режимов.
+        """Задать период смены эффектов 1..10 минут (команда 2.5)."""
+        value = max(1, min(10, int(value)))
+        self._request(self._frame(2, 5, value))
 
-        :param value: Период смены режимов (от 1 до 10).
-        """
-        # {2, 5, val} - отправить период смены режимов
-        value = max(1, min(10, value))
-
-        request_data = bytes([ord("G"), ord("T"), 2, 5, value])
-
-        self.sock(request_data)
-
-    def next_effect(self):
-        """
-        Переключается на следующий эффект.
-        """
-        # {2, 6} - следующий эффект
-
-        request_data = bytes([ord("G"), ord("T"), 2, 6])
-
-        self.sock(request_data)
+    def next_effect(self) -> None:
+        """Переключить на следующий эффект (команда 2.6)."""
+        self._request(self._frame(2, 6))
 
     def set_timer(self, _on: bool) -> None:
-        """
-        Устанавливает состояние таймера выключения.
-
-        :param _on: Флаг включения/выключения таймера.
-        """
-        # {2, 7} - отправить состояние таймера выключения
-        value = 1 if _on else 0
-
-        request_data = bytes([ord("G"), ord("T"), 2, 7, value])
-
-        self.sock(request_data)
+        """Включить/выключить таймер выключения (команда 2.7)."""
+        self._request(self._frame(2, 7, 1 if _on else 0))
 
     def set_timer_value(self, value: int) -> None:
-        """
-        Устанавливает время до выключения.
+        """Задать время до выключения 1..240 минут (команда 2.8)."""
+        value = max(1, min(240, int(value)))
+        self._request(self._frame(2, 8, value))
 
-        :param value: Время до выключения (от 1 до 240 минут).
-        """
-        # {2, 8, val} - отправить время до выключения
-        value = max(1, min(240, value))
+    # --- эффекты ---
 
-        request_data = bytes([ord("G"), ord("T"), 2, 8, value])
-
-        self.sock(request_data)
-
-    def select_effect(self, number: int) -> Optional[dict]:
-        """
-        Выбирает эффект по его номеру и возвращает информацию о нём.
-
-        :param number: Номер выбранного эффекта.
-
-        :return: Информация о выбранном эффекте (favorite, scale, speed)
-        """
-        # {4, 0, n} - выбрать эффект под номером n
-
-        request_data = bytes([ord("G"), ord("T"), 4, 0, number])
-
-        data = self.sock(request_data, wait_answer=True)
-
-        if not data:
-            return None
-        else:
-            data = data[1:]
-
-            effect = {
-                "favorite": True if data[0] else False,
-                "scale": data[1],
-                "speed": data[2],
-            }
-
-            return effect
+    def select_effect(self, number: int) -> dict:
+        """Выбрать эффект по номеру (команда 4.0) и вернуть его параметры."""
+        answer = self._request(self._frame(4, 0, int(number)), wait_answer=True)
+        if answer is None or len(answer) < 4:
+            raise GyverTwinkError(f"{self.host}: short effect answer {answer!r}")
+        body = answer[1:4]
+        return {
+            "favorite": bool(body[0]),
+            "scale": body[1],
+            "speed": body[2],
+        }
 
     def set_favorite(self, _on: bool) -> None:
-        """
-        Устанавливает флаг избранного для текущего эффекта.
-
-        :param _on: Включить (True) или выключить (False) флаг избранного.
-        """
-        # {4, 1, val} - установить флаг избранного val
-        value = 1 if _on else 0
-
-        request_data = bytes([ord("G"), ord("T"), 4, 1, value])
-
-        self.sock(request_data)
+        """Пометить текущий эффект избранным (команда 4.1)."""
+        self._request(self._frame(4, 1, 1 if _on else 0))
 
     def set_scale(self, value: int) -> None:
-        """
-        Устанавливает масштаб текущего эффекта.
-
-        :param value: Масштаб эффекта (1-255).
-        """
-        # {4, 2, val} - установить масштаб val
-        value = max(1, min(255, value))
-
-        request_data = bytes([ord("G"), ord("T"), 4, 2, value])
-
-        self.sock(request_data)
+        """Задать масштаб текущего эффекта 1..255 (команда 4.2)."""
+        value = max(1, min(255, int(value)))
+        self._request(self._frame(4, 2, value))
 
     def set_speed(self, value: int) -> None:
-        """
-        Устанавливает скорость текущего эффекта.
+        """Задать скорость текущего эффекта одним байтом 1..255 (команда 4.3)."""
+        value = max(1, min(255, int(value)))
+        self._request(self._frame(4, 3, value))
 
-        :param value: Скорость эффекта (1-255).
-        """
-        # {4, 3, val} - установить скорость val
-        value = max(1, min(255, value))
-
-        request_data = bytes([ord("G"), ord("T"), 4, 3, value])
-
-        self.sock(request_data)
-
-    def __repr__(self):
-        return f"GyverTwink({self.twink_ip})"
-
-
-if __name__ == "__main__":
-    net_ip = input("Введите ip адрес сети. Например 192.168.0.255\n")
-
-    twinks = GyverTwink.discover(net_ip)
-
-    print("Найденные гирлянды:")
-    for twink in twinks:
-        print(twink)
+    def __repr__(self) -> str:
+        """Представление объекта."""
+        return f"GyverTwink({self.host}:{self.port})"

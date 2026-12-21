@@ -2,20 +2,85 @@
   "config": {
     "step": {
       "user": {
+        "title": "GyverTwink",
+        "description": "IP address of the garland and the name it will have in Home Assistant.",
         "data": {
-          "host": "Host",
-          "effects": "Effects"
+          "host": "IP address",
+          "name": "Device name",
+          "effects": "Effects shown in Home Assistant"
+        }
+      },
+      "reconfigure": {
+        "title": "GyverTwink settings",
+        "description": "Change the IP address or the name of the garland.",
+        "data": {
+          "host": "IP address",
+          "name": "Device name"
         }
       }
+    },
+    "error": {
+      "already_configured": "This IP address is already configured."
+    },
+    "abort": {
+      "already_configured": "This garland is already configured.",
+      "reconfigure_successful": "Reconfiguration successful."
     }
   },
   "options": {
     "step": {
-      "user": {
+      "init": {
+        "title": "GyverTwink options",
         "data": {
-          "host": "Host",
-          "effects": "Effects"
+          "name": "Device name",
+          "effects": "Effects shown in Home Assistant"
         }
+      }
+    }
+  },
+  "entity": {
+    "select": {
+      "effect": {
+        "name": "Effect"
+      }
+    },
+    "number": {
+      "speed": {
+        "name": "Speed"
+      },
+      "scale": {
+        "name": "Scale"
+      },
+      "change_period": {
+        "name": "Change period, min"
+      },
+      "led_amount": {
+        "name": "LED amount"
+      },
+      "timer_value": {
+        "name": "Turn off in, min"
+      }
+    },
+    "switch": {
+      "direction": {
+        "name": "Direction"
+      },
+      "auto_change": {
+        "name": "Auto change"
+      },
+      "random_change": {
+        "name": "Random change"
+      },
+      "off_timer": {
+        "name": "Off timer"
+      },
+      "favorite": {
+        "name": "Favorite"
+      }
+    },
+    "button": {
+      "next_effect": {
+        "name": "Next effect"
       }
     }
   }
